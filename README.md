@@ -420,3 +420,33 @@ dotnet user-secrets set "Integration:ApiKey" "local-dev-key" --project src/Cli
 (`productId`, `productName`, `price`, `quantity`), ключі в camelCase,
 кирилиця без `\uXXXX`. Запис атомарний: `orders.json.tmp` → `File.Move`.
 Експортований файл імпортується назад командою `import`.
+
+## HTTP API (lab10)
+
+Запуск: `dotnet run --project src/Api` → http://localhost:5080
+(порт зафіксовано в `src/Api/Properties/launchSettings.json`; або `--urls http://localhost:5080`).
+Документація лише в Development: Scalar — http://localhost:5080/scalar/v1, OpenAPI — /openapi/v1.json.
+Готовий сценарій запитів: `src/Api/Api.http`.
+
+| Метод | Шлях | Тіло | Відповіді |
+|---|---|---|---|
+| GET | /api/orders?page=1&pageSize=20&search=... | — | 200 `{items,total,page,pageSize}`, 400 |
+| GET | /api/orders/{id} | — | 200, 404 |
+| POST | /api/orders | SaveOrderRequest | 201 + Location, 400, 409 |
+| PUT | /api/orders/{id} | SaveOrderRequest | 200, 400, 404, 409 |
+| DELETE | /api/orders/{id} | — | 204, 404 |
+| GET | /api/orders/{id}/total | — | 200 `{id,lines,total,currency}`, 404 |
+| POST | /api/orders/{id}/confirm | — | 200, 404, 409 |
+
+Приклади:
+```
+curl -i -X POST http://localhost:5080/api/orders -H "Content-Type: application/json" \
+  -d '{"customerId":"C-010","lines":[{"productId":"P-002","productName":"Миша бездротова","price":649.50,"quantity":2}]}'
+curl -i http://localhost:5080/api/orders/ORD-XXXXXXXX
+curl -i http://localhost:5080/api/orders/ORD-XXXXXXXX/total
+curl -i -X DELETE http://localhost:5080/api/orders/ORD-XXXXXXXX
+curl -i "http://localhost:5080/api/orders?page=1&pageSize=5&search=ноутбук"
+```
+
+Помилки — ProblemDetails (RFC 9457): 400 з `errors` по полях (FluentValidation),
+404 без тіла-деталей, 409 для порушення правил домену (DomainException), 500 без stack trace.

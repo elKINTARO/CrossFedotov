@@ -1,0 +1,75 @@
+# Сценарій create-read-update-delete для /api/orders.
+# VS Code: розширення "REST Client" (humao.rest-client) → "Send Request" над кожним запитом.
+# Спершу запустіть: dotnet run --project src/Api   (порт 5080 з launchSettings.json)
+
+@host = http://localhost:5080
+
+### 1. Перевірка, що сервер живий
+GET {{host}}/health
+
+### 2. Список: перша сторінка по 5, пошук за назвою товару
+GET {{host}}/api/orders?page=1&pageSize=5&search=ноутбук
+
+### 3. CREATE — 201 Created + Location
+# @name create
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "C-010",
+  "lines": [
+    { "productId": "P-002", "productName": "Миша бездротова", "price": 649.50, "quantity": 2 }
+  ]
+}
+
+### 4. READ — 200 (id береться з відповіді запиту create)
+@id = {{create.response.body.$.id}}
+GET {{host}}/api/orders/{{id}}
+
+### 5. Сума замовлення — варіант «Замовлення»
+GET {{host}}/api/orders/{{id}}/total
+
+### 6. UPDATE — 200, повна заміна рядків
+PUT {{host}}/api/orders/{{id}}
+Content-Type: application/json
+
+{
+  "customerId": "C-010",
+  "lines": [
+    { "productId": "P-002", "productName": "Миша бездротова", "price": 649.50, "quantity": 3 },
+    { "productId": "P-010", "productName": "Кабель HDMI 2м", "price": 189.50, "quantity": 1 }
+  ]
+}
+
+### 7. UPDATE з порожньою назвою і від'ємною ціною — 400 з переліком полів
+PUT {{host}}/api/orders/{{id}}
+Content-Type: application/json
+
+{
+  "customerId": "",
+  "lines": [ { "productId": "P-1", "productName": "", "price": -5, "quantity": 0 } ]
+}
+
+### 8. POST з порожнім lines — 400
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{ "customerId": "C-010", "lines": [] }
+
+### 9. Кривий тип поля — 400, а не 500
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{ "customerId": "C-010", "lines": [ { "productId": "P-1", "productName": "X", "price": 1, "quantity": "abc" } ] }
+
+### 10. Підтвердити — 200
+POST {{host}}/api/orders/{{id}}/confirm
+
+### 11. Повторне підтвердження — 409
+POST {{host}}/api/orders/{{id}}/confirm
+
+### 12. DELETE — 204
+DELETE {{host}}/api/orders/{{id}}
+
+### 13. READ після DELETE — 404
+GET {{host}}/api/orders/{{id}}

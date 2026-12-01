@@ -7,5 +7,7 @@ public enum OrderChangeKind
     LineAdded,
     OrderConfirmed,
     OrderCancelled,
-    OrderImported
+    OrderImported,
+    OrderReplaced,
+    OrderDeleted
 }

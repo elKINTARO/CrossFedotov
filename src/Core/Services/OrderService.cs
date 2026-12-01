@@ -1,6 +1,7 @@
 using Core.Abstractions;
 using Core.Domain;
 using Core.Events;
+using Core.Dto;
 
 namespace Core.Services;
 
@@ -36,7 +37,7 @@ public sealed class OrderService(
         // Правило двох сутностей з лабораторної 4: лише сервіс бачить усі замовлення клієнта.
         CustomerOrderPolicy.EnsureCanOpenNewOrder(customerId, _store.List());
 
-        Order order = Order.Create($"ORD-{Guid.NewGuid().ToString("N")[..8]}", customerId, _clock.GetUtcNow());
+        Order order = Order.Create(NewId(), customerId, _clock.GetUtcNow());
         _store.Add(order);
         OnChanged(order, OrderChangeKind.OrderCreated); // після зміни, не до
         return order;
@@ -158,6 +159,90 @@ public sealed class OrderService(
         OnChanged(order, OrderChangeKind.OrderImported, order.Total);
         return true;
     }
+
+        // ===== lab10: операції для HTTP API =====
+
+    // Створення замовлення одразу з рядками: у сховище потрапляє лише повністю зібраний агрегат.
+    // Якщо будь-який рядок порушить інваріант, нічого не збережеться.
+    public Order PlaceOrder(string customerId, IReadOnlyList<OrderLineDto> lines)
+    {
+        EnsureHasLines(lines);
+        CustomerOrderPolicy.EnsureCanOpenNewOrder(customerId, _store.List());
+
+        Order order = Order.Create(NewId(), customerId, _clock.GetUtcNow());
+        foreach (OrderLineDto line in lines)
+            order.AddLine(line.ProductId, line.ProductName, line.Price, line.Quantity);
+
+        _store.Add(order);
+        OnChanged(order, OrderChangeKind.OrderCreated, order.Total);
+        return order;
+    }
+
+    // PUT: повна заміна клієнта і рядків. Id і дата створення зберігаються.
+    // Змінювати можна лише чернетку — підтверджене чи скасоване замовлення дає DomainException (у API це 409).
+    public Order ReplaceOrder(string id, string customerId, IReadOnlyList<OrderLineDto> lines)
+    {
+        EnsureHasLines(lines);
+        Order existing = Require(id);
+        if (existing.Status != OrderStatus.Draft)
+            throw new DomainException($"Замовлення {existing.Id} у статусі {existing.Status}, змінювати можна лише чернетку.");
+
+        if (!string.Equals(existing.CustomerId, customerId.Trim(), StringComparison.OrdinalIgnoreCase))
+            CustomerOrderPolicy.EnsureCanOpenNewOrder(customerId, _store.List());
+
+        Order replacement = Order.Create(existing.Id, customerId, existing.CreatedAt);
+        foreach (OrderLineDto line in lines)
+            replacement.AddLine(line.ProductId, line.ProductName, line.Price, line.Quantity);
+
+        _store.Update(replacement);
+        OnChanged(replacement, OrderChangeKind.OrderReplaced, replacement.Total - existing.Total);
+        return replacement;
+    }
+
+    // DELETE: false, якщо такого замовлення немає (у API це 404).
+    public bool DeleteOrder(string id)
+    {
+        Order? order = _store.GetById(id);
+        if (order is null || !_store.Remove(id))
+            return false;
+
+        OnChanged(order, OrderChangeKind.OrderDeleted, -order.Total);
+        return true;
+    }
+
+    // [дод 1 lab10] Сторінка результатів з пошуком за id, клієнтом або назвою товару.
+    // Порядок стабільний (дата, потім id), тож сторінки не «перемішуються» між запитами.
+    public (IReadOnlyList<Order> Items, int Total) FindPage(string? search, int page, int pageSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
+
+        IEnumerable<Order> query = _store.List();
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            string term = search.Trim();
+            query = query.Where(o =>
+                o.Id.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                o.CustomerId.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                o.Lines.Any(l => l.Name.Contains(term, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        List<Order> matched = query.OrderBy(o => o.CreatedAt)
+                                   .ThenBy(o => o.Id, StringComparer.Ordinal)
+                                   .ToList();
+
+        return (matched.Skip((page - 1) * pageSize).Take(pageSize).ToList(), matched.Count);
+    }
+
+    // Варіант «Замовлення»: lines не може бути порожнім.
+    private static void EnsureHasLines(IReadOnlyList<OrderLineDto> lines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        if (lines.Count == 0)
+            throw new DomainException("Замовлення має містити хоча б один рядок.");
+    }
+
+    private static string NewId() => $"ORD-{Guid.NewGuid().ToString("N")[..8]}";
 
     private Order Require(string id) =>
         _store.GetById(id) ?? throw new DomainException($"Немає замовлення з id={id}.");
