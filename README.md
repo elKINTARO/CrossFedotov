@@ -450,3 +450,26 @@ curl -i "http://localhost:5080/api/orders?page=1&pageSize=5&search=ноутбу�
 
 Помилки — ProblemDetails (RFC 9457): 400 з `errors` по полях (FluentValidation),
 404 без тіла-деталей, 409 для порушення правил домену (DomainException), 500 без stack trace.
+
+## База даних (lab11)
+
+Api зберігає замовлення в SQLite через EF Core (проєкт `src/Infrastructure`). Core від EF Core не залежить:
+Core ← Infrastructure ← Api. Таблиці: `Orders` 1:N `OrderLines` (каскадне видалення), сума — з рядків.
+
+Рядок підключення — `ConnectionStrings:AppDb` у `src/Api/appsettings.json`, за замовчуванням
+`Data Source=data/app.db`. Відносний шлях рахується від кореня рішення, файл — `data/app.db`
+(у `.gitignore`). Перевизначити: `ConnectionStrings__AppDb="Data Source=/tmp/other.db" dotnet run --project src/Api`.
+
+Інструмент: `dotnet tool install --global dotnet-ef --version "10.*"`.
+
+```
+dotnet ef migrations add <Назва> --project src/Infrastructure --startup-project src/Api
+dotnet ef database update        --project src/Infrastructure --startup-project src/Api
+dotnet ef migrations list        --project src/Infrastructure --startup-project src/Api
+sqlite3 data/app.db ".tables"
+```
+
+Скинути БД: зупинити Api, `rm -f data/app.db data/app.db-shm data/app.db-wal`, потім `database update`
+(або `dotnet ef database drop --force --project src/Infrastructure --startup-project src/Api`).
+У Development Api на старті сам застосовує міграції і заповнює порожню базу 20 демо-замовленнями.
+Міграції (`src/Infrastructure/Migrations`) — у git, файл бази — ні.

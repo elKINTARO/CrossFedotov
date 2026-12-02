@@ -7,9 +7,8 @@ using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace Api.Tests;
 
-// [дод 4] Інтеграційні тести: справжній конвеєр ASP.NET Core у пам'яті, без мережі й без --urls.
-// IClassFixture — одна фабрика (один застосунок) на весь клас тестів.
-public class OrdersApiTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+// lab11: ApiFactory підставляє тимчасову базу SQLite замість data/app.db.
+public class OrdersApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
     private readonly HttpClient _client = factory.CreateClient();
 

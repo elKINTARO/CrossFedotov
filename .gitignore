@@ -487,3 +487,8 @@ trim-warnings.txt
 
 # lab06 logs
 logs/
+
+# lab11 SQLite
+*.db
+*.db-shm
+*.db-wal

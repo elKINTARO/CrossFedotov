@@ -8,8 +8,11 @@ using Core;
 using Core.Abstractions;
 using Core.Configuration;
 using Core.Services;
-using Core.Storage;
+using Core.Domain;
 using FluentValidation;
+using Infrastructure;
+using Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -24,9 +27,15 @@ builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Encoder = JavaScriptEncoder.Create(UnicodeRanges.All));
 
 // ===== DI: та сама логіка Core, що й у Cli =====
-// Singleton: одне сховище на весь застосунок, інакше кожен запит бачив би порожні дані.
-// На тижні 11 тут з'явиться EF Core (Scoped) — маршрути й DTO не зміняться.
-builder.Services.AddSingleton<IOrderStore>(_ => new InMemoryOrderStore(SampleData.Orders()));
+// lab11: замість InMemoryOrderStore (Singleton) — SQLite через EF Core.
+// Рядок підключення — ConnectionStrings:AppDb; відносний шлях стає абсолютним (SqliteConnectionString).
+// Лямбда виконується під час створення контексту, тож бачить і перевизначення конфігурації в тестах.
+builder.Services.AddDbContext<AppDbContext>((sp, options) =>
+    options.UseSqlite(SqliteConnectionString.Resolve(
+        sp.GetRequiredService<IConfiguration>().GetConnectionString("AppDb"),
+        sp.GetRequiredService<IHostEnvironment>().ContentRootPath)));
+// Scoped, як і DbContext: один контекст і одне сховище на HTTP-запит.
+builder.Services.AddScoped<IOrderStore, EfOrderStore>();
 builder.Services.AddSingleton(TimeProvider.System);
 // Scoped: новий сервіс на кожен HTTP-запит; він легкий і бере спільне сховище з контейнера.
 builder.Services.AddScoped<OrderService>();
@@ -35,6 +44,22 @@ builder.Services.AddScoped<IValidator<SaveOrderRequest>, SaveOrderRequestValidat
 builder.Services.AddSingleton(builder.Configuration.GetSection("Orders").Get<OrdersOptions>() ?? new OrdersOptions());
 
 var app = builder.Build();
+
+// Development: застосувати міграції і заповнити порожню базу демо-даними.
+// У Production схему оновлюють командою `dotnet ef database update`, а не під час старту.
+if (app.Environment.IsDevelopment())
+{
+    using IServiceScope scope = app.Services.CreateScope();
+    AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.Migrate();
+
+    if (!db.Orders.Any())
+    {
+        IOrderStore store = scope.ServiceProvider.GetRequiredService<IOrderStore>();
+        foreach (Order order in SampleData.Orders())
+            store.Add(order);
+    }
+}
 
 // Будь-який необроблений виняток → ProblemDetails без stack trace.
 app.UseExceptionHandler();
