@@ -473,3 +473,40 @@ sqlite3 data/app.db ".tables"
 (або `dotnet ef database drop --force --project src/Infrastructure --startup-project src/Api`).
 У Development Api на старті сам застосовує міграції і заповнює порожню базу 20 демо-замовленнями.
 Міграції (`src/Infrastructure/Migrations`) — у git, файл бази — ні.
+
+## Web-клієнт (lab12)
+
+Blazor Web App, режим **Interactive Server** (`--all-interactive`, `prerender: false` в `App.razor`).
+Razor-компоненти й увесь C#-код виконуються на сервері `src/Web`; браузер отримує лише зміни
+інтерфейсу через SignalR. HttpClient до Api викликається з сервера Web (server-to-server).
+
+Web посилається лише на `src/Contracts` (спільні DTO), не на Core чи Infrastructure, і не має рядка
+підключення до БД. Єдине джерело даних і бізнес-правил — Api.
+
+Запуск (спершу Api, потім Web):
+```
+dotnet run --project src/Api --urls http://localhost:5080   # термінал 1
+dotnet run --project src/Web --urls http://localhost:5090   # термінал 2
+```
+Відкрити http://localhost:5090/orders. Порожня база без демо-даних: `SeedDemoData=false dotnet run --project src/Api ...`.
+
+| Ключ | Де | За замовчуванням | Змінна середовища |
+|---|---|---|---|
+| `Api:BaseUrl` | src/Web/appsettings.json | http://localhost:5080 | `Api__BaseUrl` |
+| `Cors:WebOrigin` | src/Api/appsettings.json | http://localhost:5090 | `Cors__WebOrigin` |
+| `ConnectionStrings:AppDb` | src/Api/appsettings.json | Data Source=data/app.db | `ConnectionStrings__AppDb` |
+
+| Сторінка | Маршрут UI | Виклик Api |
+|---|---|---|
+| Список, пошук, сортування, видалення | /orders | GET /api/orders?page&pageSize&search&sort, DELETE /api/orders/{id} |
+| Нове замовлення | /orders/new | POST /api/orders |
+| Редагування, підтвердження | /orders/{id} | GET, PUT /api/orders/{id}, POST /api/orders/{id}/confirm |
+
+CORS потрібен браузерному клієнту з іншим origin (Blazor WebAssembly, JS). Режиму Interactive Server
+він не стосується: до Api звертається сервер Web, а не браузер.
+
+Спільний `src/Contracts`: плюс — Api і Web не можуть розійтися в назвах полів, зміна контракту
+ламає збірку обох одразу; мінус — клієнт і сервер пов'язані версією, тож Api не можна змінити
+незалежно від Web, а зовнішній клієнт (не .NET) цієї гарантії не отримує.
+
+![Список замовлень](docs/orders-list.png)

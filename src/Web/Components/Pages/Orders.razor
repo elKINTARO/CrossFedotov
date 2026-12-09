@@ -1,0 +1,211 @@
+@page "/orders"
+@implements IDisposable
+@inject OrdersApiClient Api
+
+<PageTitle>Замовлення</PageTitle>
+
+<div class="d-flex align-items-center justify-content-between mb-3">
+    <h1 class="h3 mb-0">Замовлення</h1>
+    <a class="btn btn-primary" href="orders/new">Нове замовлення</a>
+</div>
+
+@* [дод 2] Пошук і сортування виконує Api: сторінка лише передає search і sort у query. *@
+<div class="row g-2 mb-3">
+    <div class="col-md-6">
+        <input class="form-control" placeholder="Пошук: id, клієнт або товар"
+               @bind="search" @bind:event="oninput" @bind:after="OnSearchChangedAsync" />
+    </div>
+    <div class="col-md-4">
+        <select class="form-select" @bind="sort" @bind:after="ReloadFromFirstPageAsync">
+            <option value="@OrderSortKeys.DateDesc">Спершу нові</option>
+            <option value="@OrderSortKeys.DateAsc">Спершу старі</option>
+            <option value="@OrderSortKeys.TotalDesc">Сума: від більшої</option>
+            <option value="@OrderSortKeys.TotalAsc">Сума: від меншої</option>
+            <option value="@OrderSortKeys.CustomerAsc">Клієнт: А→Я</option>
+            <option value="@OrderSortKeys.CustomerDesc">Клієнт: Я→А</option>
+        </select>
+    </div>
+</div>
+
+@if (notice is not null)
+{
+    <div class="alert alert-success">@notice</div>
+}
+@if (actionError is not null)
+{
+    <div class="alert alert-warning">@actionError</div>
+}
+
+@if (error is not null)
+{
+    <div class="alert alert-danger">@error</div>
+}
+else if (result is null)
+{
+    <p><em>Завантаження…</em></p>
+}
+else if (result.Items.Count == 0)
+{
+    <p>@(string.IsNullOrWhiteSpace(search) ? "Замовлень ще немає." : "Нічого не знайдено.")</p>
+}
+else
+{
+    <table class="table table-hover align-middle">
+        <thead>
+            <tr>
+                <th>Номер</th><th>Клієнт</th><th>Дата</th><th>Статус</th>
+                <th class="text-end">Рядків</th><th class="text-end">Сума</th><th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (OrderResponse order in result.Items)
+            {
+                <tr>
+                    <td>@order.Id</td>
+                    <td>@order.CustomerId</td>
+                    <td>@order.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                    <td><span class="badge @OrderStatusView.Badge(order.Status)">@OrderStatusView.Text(order.Status)</span></td>
+                    <td class="text-end">@order.Lines.Count</td>
+                    <td class="text-end">@order.Total.ToString("N2")</td>
+                    <td class="text-end text-nowrap">
+                        @if (pendingDeleteId == order.Id)
+                        {
+                            @* [дод 1] Підтвердження прямо в рядку, без перезавантаження сторінки. *@
+                            <span class="me-2">Видалити?</span>
+                            <button class="btn btn-sm btn-danger" disabled="@busy" @onclick="() => DeleteAsync(order.Id)">Так</button>
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => pendingDeleteId = null">Ні</button>
+                        }
+                        else
+                        {
+                            <a class="btn btn-sm btn-outline-primary" href="@($"orders/{order.Id}")">Редагувати</a>
+                            <button class="btn btn-sm btn-outline-danger" @onclick="() => AskDelete(order.Id)">Видалити</button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    <div class="d-flex align-items-center gap-2">
+        <button class="btn btn-outline-secondary btn-sm" disabled="@(currentPage <= 1)" @onclick="() => GoToPageAsync(currentPage - 1)">← Назад</button>
+        <span>Сторінка @currentPage з @PageCount · усього @result.Total</span>
+        <button class="btn btn-outline-secondary btn-sm" disabled="@(currentPage >= PageCount)" @onclick="() => GoToPageAsync(currentPage + 1)">Далі →</button>
+    </div>
+}
+
+@code {
+    private const int PageSize = 10;
+
+    private PagedResponse<OrderResponse>? result;
+    private string? error;
+    private string? notice;
+    private string? actionError;
+    private string? search;
+    private string sort = OrderSortKeys.DateDesc;
+    private int currentPage = 1;
+    private string? pendingDeleteId;
+    private bool busy;
+
+    // [дод 4] Скасування: _lifetime — поки сторінка відкрита, _load — поточне завантаження.
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _load;
+
+    private int PageCount => result is null ? 1 : Math.Max(1, (int)Math.Ceiling(result.Total / (double)PageSize));
+
+    // Перший рендер: дані вантажимо один раз, коли компонент створено.
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync(TimeSpan delay = default)
+    {
+        // Новий запит скасовує попередній: швидкий набір у пошуку чи перехід на іншу сторінку
+        // не чекає старих відповідей і не перезаписує таблицю застарілими даними.
+        _load?.Cancel();
+        _load = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        CancellationToken ct = _load.Token;
+
+        try
+        {
+            if (delay > TimeSpan.Zero)
+                await Task.Delay(delay, ct);    // невелика пауза під час набору тексту
+
+            result = await Api.ListAsync(search, sort, currentPage, PageSize, ct);
+            error = null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Запит замінено новішим або сторінку закрито — нічого не показуємо.
+        }
+        catch (HttpRequestException ex)
+        {
+            result = null;
+            error = ex.StatusCode is null
+                ? OrdersApiClient.Unavailable
+                : $"Сервер повернув {(int)ex.StatusCode}.";
+        }
+    }
+
+    private Task OnSearchChangedAsync()
+    {
+        currentPage = 1;
+        notice = null;
+        return LoadAsync(TimeSpan.FromMilliseconds(300));
+    }
+
+    private Task ReloadFromFirstPageAsync()
+    {
+        currentPage = 1;
+        return LoadAsync();
+    }
+
+    private Task GoToPageAsync(int target)
+    {
+        currentPage = target;
+        return LoadAsync();
+    }
+
+    private void AskDelete(string id)
+    {
+        notice = null;
+        actionError = null;
+        pendingDeleteId = id;
+    }
+
+    // [дод 1] Видалення: DELETE, потім перечитати поточну сторінку — без повного перезавантаження.
+    private async Task DeleteAsync(string id)
+    {
+        busy = true;
+        ApiResult deleted;
+        try
+        {
+            deleted = await Api.DeleteAsync(id, _lifetime.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;                              // сторінку вже закрили
+        }
+        finally
+        {
+            busy = false;
+        }
+
+        pendingDeleteId = null;
+
+        if (!deleted.Ok)
+        {
+            actionError = deleted.Message;   // таблиця лишається на місці, помилка — окремим рядком
+            return;
+        }
+
+        notice = $"Замовлення {id} видалено.";
+        if (result is { Items.Count: 1 } && currentPage > 1)
+            currentPage--;                       // видалили останній рядок на сторінці — назад
+        await LoadAsync();
+    }
+
+    // Перехід на іншу сторінку: незавершені запити до Api скасовуються.
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _load?.Cancel();
+    }
+}

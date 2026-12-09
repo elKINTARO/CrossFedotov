@@ -1,0 +1,255 @@
+@page "/orders/new"
+@page "/orders/{Id}"
+@implements IDisposable
+@inject OrdersApiClient Api
+@inject NavigationManager Navigation
+
+<PageTitle>@(IsNew ? "Нове замовлення" : $"Замовлення {Id}")</PageTitle>
+
+<h1 class="h3 mb-3">@(IsNew ? "Нове замовлення" : $"Замовлення {Id}")</h1>
+
+@if (loadError is not null)
+{
+    <div class="alert alert-danger">@loadError</div>
+    <a href="orders">← До списку</a>
+}
+else if (notFound)
+{
+    @* 404 від Api: окремий стан сторінки, а не виняток. *@
+    <div class="alert alert-warning">Замовлення @Id не знайдено — можливо, його вже видалили.</div>
+    <a href="orders">← До списку</a>
+}
+else if (editContext is null)
+{
+    <p><em>Завантаження…</em></p>
+}
+else
+{
+    @if (loaded is not null)
+    {
+        <p>
+            <span class="badge @OrderStatusView.Badge(loaded.Status)">@OrderStatusView.Text(loaded.Status)</span>
+            створено @loaded.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm"),
+            сума за даними Api: <strong>@loaded.Total.ToString("N2")</strong>
+        </p>
+    }
+
+    @if (message is not null)
+    {
+        <div class="alert alert-danger">
+            @message
+            @if (unmatchedErrors.Count > 0)
+            {
+                <ul class="mb-0">
+                    @foreach (string item in unmatchedErrors)
+                    {
+                        <li>@item</li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+
+    <EditForm EditContext="editContext" OnSubmit="SaveAsync">
+        <DataAnnotationsValidator />
+        <OrderFormValidator @ref="validator" />
+
+        <div class="mb-3" style="max-width: 20rem">
+            <label class="form-label">Клієнт</label>
+            <InputText class="form-control" @bind-Value="model!.CustomerId" />
+            <ValidationMessage For="() => model!.CustomerId" />
+        </div>
+
+        @* Варіант «Замовлення»: форма з динамічними рядками. *@
+        <table class="table align-top">
+            <thead>
+                <tr><th>Id товару</th><th>Назва</th><th style="width: 10rem">Ціна</th><th style="width: 8rem">Кількість</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (OrderLineFormModel line in model!.Lines)
+                {
+                    <tr>
+                        <td>
+                            <InputText class="form-control" @bind-Value="line.ProductId" />
+                            <ValidationMessage For="() => line.ProductId" />
+                        </td>
+                        <td>
+                            <InputText class="form-control" @bind-Value="line.ProductName" />
+                            <ValidationMessage For="() => line.ProductName" />
+                        </td>
+                        <td>
+                            <InputNumber class="form-control" @bind-Value="line.Price" />
+                            <ValidationMessage For="() => line.Price" />
+                        </td>
+                        <td>
+                            <InputNumber class="form-control" @bind-Value="line.Quantity" />
+                            <ValidationMessage For="() => line.Quantity" />
+                        </td>
+                        <td>
+                            <button type="button" class="btn btn-outline-danger" title="Прибрати рядок"
+                                    @onclick="() => RemoveLine(line)">✕</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <ValidationMessage For="() => model!.Lines" />
+
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+            <button type="button" class="btn btn-outline-secondary" @onclick="AddLine">+ Рядок</button>
+            <button type="submit" class="btn btn-primary" disabled="@busy">Зберегти</button>
+            @if (!IsNew)
+            {
+                <button type="button" class="btn btn-success" disabled="@busy" @onclick="ConfirmAsync">Підтвердити</button>
+            }
+            <a class="btn btn-link" href="orders">Скасувати</a>
+            <div class="form-check ms-auto">
+                <input class="form-check-input" type="checkbox" id="clientValidation" @bind="clientValidation" />
+                <label class="form-check-label" for="clientValidation">Перевіряти на клієнті</label>
+            </div>
+        </div>
+    </EditForm>
+}
+
+@code {
+    // Без id — створення (POST), з id — редагування (PUT).
+    [Parameter] public string? Id { get; set; }
+
+    private bool IsNew => string.IsNullOrEmpty(Id);
+
+    private OrderFormModel? model;
+    private EditContext? editContext;
+    private OrderFormValidator? validator;
+    private OrderResponse? loaded;
+    private bool notFound;
+    private bool busy;
+    private string? loadError;
+    private string? message;
+    private List<string> unmatchedErrors = [];
+
+    // Вимкнувши прапорець, можна надіслати невалідну форму й побачити, що Api перевіряє дані сам.
+    private bool clientValidation = true;
+
+    // [дод 4] Скасування запитів, коли користувач іде зі сторінки або переходить на інше замовлення.
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _load;
+
+    // OnParametersSetAsync, а не OnInitializedAsync: той самий екземпляр сторінки отримує новий Id
+    // при переході /orders/A → /orders/B або /orders/A → /orders/new, і дані треба перечитати.
+    protected override async Task OnParametersSetAsync()
+    {
+        _load?.Cancel();
+        _load = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        CancellationToken ct = _load.Token;
+
+        editContext = null;
+        loaded = null;
+        notFound = false;
+        loadError = null;
+        message = null;
+        unmatchedErrors = [];
+
+        if (IsNew)
+        {
+            SetModel(new OrderFormModel());
+            return;
+        }
+
+        try
+        {
+            loaded = await Api.FindAsync(Id!, ct);
+            if (loaded is null)
+                notFound = true;
+            else
+                SetModel(OrderFormModel.FromResponse(loaded));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Користувач уже на іншій сторінці.
+        }
+        catch (HttpRequestException ex)
+        {
+            loadError = ex.StatusCode is null ? OrdersApiClient.Unavailable : $"Сервер повернув {(int)ex.StatusCode}.";
+        }
+    }
+
+    private void SetModel(OrderFormModel value)
+    {
+        model = value;
+        editContext = new EditContext(model);
+    }
+
+    private void AddLine()
+    {
+        model!.Lines.Add(new OrderLineFormModel());
+        validator?.Clear();
+    }
+
+    private void RemoveLine(OrderLineFormModel line)
+    {
+        model!.Lines.Remove(line);
+        validator?.Clear();
+    }
+
+    private async Task SaveAsync()
+    {
+        message = null;
+        unmatchedErrors = [];
+
+        // Клієнтська перевірка — лише зручність: якщо вона вимкнена, дані все одно перевірить Api.
+        if (clientValidation && !editContext!.Validate())
+            return;
+
+        ApiResult result = await RunAsync(ct => IsNew
+            ? Api.CreateAsync(model!.ToRequest(), ct)
+            : Api.UpdateAsync(Id!, model!.ToRequest(), ct));
+
+        if (result.Ok)
+            Navigation.NavigateTo("orders");
+        else
+            ShowFailure(result);
+    }
+
+    private async Task ConfirmAsync()
+    {
+        message = null;
+        unmatchedErrors = [];
+
+        ApiResult result = await RunAsync(ct => Api.ConfirmAsync(Id!, ct));
+        if (result.Ok)
+            Navigation.NavigateTo("orders");
+        else
+            ShowFailure(result);    // повторне підтвердження → 409 від Api
+    }
+
+    private async Task<ApiResult> RunAsync(Func<CancellationToken, Task<ApiResult>> call)
+    {
+        busy = true;
+        try
+        {
+            return await call(_lifetime.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return new ApiResult(false);         // сторінку закрито під час запиту
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    // 400 з errors — біля полів; 404, 409, недоступний Api — загальним повідомленням.
+    private void ShowFailure(ApiResult result)
+    {
+        message = result.Message;
+        if (result.Errors is { Count: > 0 } errors && validator is not null)
+            unmatchedErrors = validator.ShowServerErrors(errors).ToList();
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _load?.Cancel();
+    }
+}

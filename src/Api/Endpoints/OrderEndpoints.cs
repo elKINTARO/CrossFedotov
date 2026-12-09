@@ -1,4 +1,5 @@
 using Api.Contracts;
+using CrossApp.Contracts;
 using Api.Validation;
 using Core.Configuration;
 using Core.Domain;
@@ -34,22 +35,39 @@ public static class OrderEndpoints
         return group;
     }
 
-    // GET /api/orders?page=1&pageSize=20&search=... → { items, total, page, pageSize }   [дод 1]
+       // GET /api/orders?page=1&pageSize=20&search=...&sort=-date → { items, total, page, pageSize }
+    // [дод 1 lab10] пагінація і пошук, [дод 2 lab12] сортування — усе на боці Api, а не в UI.
     private static Results<Ok<PagedResponse<OrderResponse>>, ValidationProblem> List(
-        OrderService service, int page = 1, int pageSize = 20, string? search = null)
+        OrderService service, int page = 1, int pageSize = 20, string? search = null, string? sort = null)
     {
         var errors = new Dictionary<string, string[]>();
         if (page < 1)
             errors[nameof(page)] = ["Номер сторінки починається з 1."];
         if (pageSize is < 1 or > MaxPageSize)
             errors[nameof(pageSize)] = [$"Розмір сторінки — від 1 до {MaxPageSize}."];
+
+        OrderSort orderBy = OrderSort.DateAsc;
+        if (!string.IsNullOrWhiteSpace(sort) && !SortKeys.TryGetValue(sort.Trim(), out orderBy))
+            errors[nameof(sort)] = [$"Невідоме сортування «{sort}». Допустимі: {string.Join(", ", OrderSortKeys.All)}."];
+
         if (errors.Count > 0)
             return TypedResults.ValidationProblem(errors);
 
-        (IReadOnlyList<Order> items, int total) = service.FindPage(search, page, pageSize);
+        (IReadOnlyList<Order> items, int total) = service.FindPage(search, page, pageSize, orderBy);
         return TypedResults.Ok(new PagedResponse<OrderResponse>(
             items.Select(o => o.ToResponse()).ToList(), total, page, pageSize));
     }
+
+    // Значення query-параметра sort (спільні з Web через CrossApp.Contracts) → порядок у Core.
+    private static readonly Dictionary<string, OrderSort> SortKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [OrderSortKeys.DateAsc] = OrderSort.DateAsc,
+        [OrderSortKeys.DateDesc] = OrderSort.DateDesc,
+        [OrderSortKeys.TotalAsc] = OrderSort.TotalAsc,
+        [OrderSortKeys.TotalDesc] = OrderSort.TotalDesc,
+        [OrderSortKeys.CustomerAsc] = OrderSort.CustomerAsc,
+        [OrderSortKeys.CustomerDesc] = OrderSort.CustomerDesc
+    };
 
     // GET /api/orders/{id}
     private static Results<Ok<OrderResponse>, NotFound> GetById(string id, OrderService service) =>

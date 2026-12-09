@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Text.Unicode;
 using Api;
 using Api.Contracts;
+using CrossApp.Contracts;
 using Api.Endpoints;
 using Api.Validation;
 using Core;
@@ -28,20 +29,25 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 
 // ===== DI: та сама логіка Core, що й у Cli =====
 // lab11: замість InMemoryOrderStore (Singleton) — SQLite через EF Core.
-// Рядок підключення — ConnectionStrings:AppDb; відносний шлях стає абсолютним (SqliteConnectionString).
-// Лямбда виконується під час створення контексту, тож бачить і перевизначення конфігурації в тестах.
 builder.Services.AddDbContext<AppDbContext>((sp, options) =>
     options.UseSqlite(SqliteConnectionString.Resolve(
         sp.GetRequiredService<IConfiguration>().GetConnectionString("AppDb"),
         sp.GetRequiredService<IHostEnvironment>().ContentRootPath)));
-// Scoped, як і DbContext: один контекст і одне сховище на HTTP-запит.
 builder.Services.AddScoped<IOrderStore, EfOrderStore>();
 builder.Services.AddSingleton(TimeProvider.System);
-// Scoped: новий сервіс на кожен HTTP-запит; він легкий і бере спільне сховище з контейнера.
 builder.Services.AddScoped<OrderService>();
 builder.Services.AddScoped<IValidator<SaveOrderRequest>, SaveOrderRequestValidator>();   // [дод 2]
-// Налаштування з appsettings.json (Orders:Currency) — як у Cli на тижні 9.
 builder.Services.AddSingleton(builder.Configuration.GetSection("Orders").Get<OrdersOptions>() ?? new OrdersOptions());
+
+// lab12: CORS для браузерних клієнтів з іншого origin (Blazor WebAssembly, JS-фронтенд).
+// Blazor Web у режимі InteractiveServer ходить до Api з сервера (server-to-server), і CORS його не стосується.
+// Origin — схема + хост + порт, точно як у браузері: Cors:WebOrigin в appsettings.json.
+const string WebCorsPolicy = "web";
+string webOrigin = builder.Configuration["Cors:WebOrigin"] ?? "http://localhost:5090";
+builder.Services.AddCors(options => options.AddPolicy(WebCorsPolicy, policy =>
+    policy.WithOrigins(webOrigin)
+          .AllowAnyHeader()
+          .AllowAnyMethod()));
 
 var app = builder.Build();
 
@@ -53,7 +59,8 @@ if (app.Environment.IsDevelopment())
     AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.Migrate();
 
-    if (!db.Orders.Any())
+    // SeedDemoData=false — почати з порожньої бази (на захисті показати «Замовлень ще немає»).
+    if (app.Configuration.GetValue("SeedDemoData", true) && !db.Orders.Any())
     {
         IOrderStore store = scope.ServiceProvider.GetRequiredService<IOrderStore>();
         foreach (Order order in SampleData.Orders())
@@ -72,6 +79,9 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();                 // /openapi/v1.json
     app.MapScalarApiReference();      // /scalar/v1
 }
+
+// CORS — до маршрутів, інакше відповіді не отримають заголовків Access-Control-Allow-*.
+app.UseCors(WebCorsPolicy);
 
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok" })).WithTags("Health");
 app.MapOrders();

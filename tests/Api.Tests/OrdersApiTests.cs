@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
-using Api.Contracts;
+using CrossApp.Contracts;
 using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace Api.Tests;

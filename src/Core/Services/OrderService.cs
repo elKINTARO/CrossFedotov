@@ -212,7 +212,11 @@ public sealed class OrderService(
 
     // [дод 1 lab10] Сторінка результатів з пошуком за id, клієнтом або назвою товару.
     // Порядок стабільний (дата, потім id), тож сторінки не «перемішуються» між запитами.
-    public (IReadOnlyList<Order> Items, int Total) FindPage(string? search, int page, int pageSize)
+        // [дод 1 lab10] Сторінка результатів з пошуком за id, клієнтом або назвою товару.
+    // [дод 2 lab12] Сортування за датою, сумою або клієнтом — тут, на сервері, а не в UI.
+    // Після основного ключа завжди id, тож порядок стабільний і сторінки не «перемішуються» між запитами.
+    public (IReadOnlyList<Order> Items, int Total) FindPage(
+        string? search, int page, int pageSize, OrderSort sort = OrderSort.DateAsc)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
@@ -227,13 +231,22 @@ public sealed class OrderService(
                 o.Lines.Any(l => l.Name.Contains(term, StringComparison.OrdinalIgnoreCase)));
         }
 
-        List<Order> matched = query.OrderBy(o => o.CreatedAt)
-                                   .ThenBy(o => o.Id, StringComparer.Ordinal)
-                                   .ToList();
+        IOrderedEnumerable<Order> ordered = sort switch
+        {
+            OrderSort.DateAsc => query.OrderBy(o => o.CreatedAt),
+            OrderSort.DateDesc => query.OrderByDescending(o => o.CreatedAt),
+            OrderSort.TotalAsc => query.OrderBy(o => o.Total),
+            OrderSort.TotalDesc => query.OrderByDescending(o => o.Total),
+            OrderSort.CustomerAsc => query.OrderBy(o => o.CustomerId, StringComparer.Ordinal),
+            OrderSort.CustomerDesc => query.OrderByDescending(o => o.CustomerId, StringComparer.Ordinal),
+            _ => throw new ArgumentOutOfRangeException(nameof(sort), sort, "Невідомий порядок сортування.")
+        };
+
+        List<Order> matched = ordered.ThenBy(o => o.Id, StringComparer.Ordinal).ToList();
 
         return (matched.Skip((page - 1) * pageSize).Take(pageSize).ToList(), matched.Count);
     }
-
+    
     // Варіант «Замовлення»: lines не може бути порожнім.
     private static void EnsureHasLines(IReadOnlyList<OrderLineDto> lines)
     {
